@@ -58,7 +58,10 @@ def compute_accuracy(predictions: list[str], ground_truth: list[str]) -> float:
 
     Before writing code, complete specs/evaluation-spec.md.
     """
-    return 0.0
+    if not predictions:
+        return 0.0
+    correct = sum(1 for p, gt in zip(predictions, ground_truth) if p == gt)
+    return correct / len(predictions)
 
 
 def compute_per_class_accuracy(
@@ -83,7 +86,20 @@ def compute_per_class_accuracy(
 
     Before writing code, complete specs/evaluation-spec.md.
     """
-    return {label: {"correct": 0, "total": 0, "accuracy": 0.0} for label in VALID_LABELS}
+    stats = {label: {"correct": 0, "total": 0, "accuracy": 0.0} for label in VALID_LABELS}
+
+    for pred, gt in zip(predictions, ground_truth):
+        if gt not in stats:
+            continue
+        stats[gt]["total"] += 1
+        if pred == gt:
+            stats[gt]["correct"] += 1
+
+    for label_stats in stats.values():
+        if label_stats["total"] > 0:
+            label_stats["accuracy"] = label_stats["correct"] / label_stats["total"]
+
+    return stats
 
 
 def format_evaluation_report(eval_results: dict) -> str:

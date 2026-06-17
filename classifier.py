@@ -55,7 +55,41 @@ def build_few_shot_prompt(labeled_examples: list[dict], description: str) -> str
 
     Before writing code, complete specs/classifier-spec.md.
     """
-    return ""
+    instructions = (
+        "You are classifying podcast episodes by their format. Classify the "
+        "episode into exactly one of these four labels:\n\n"
+        "- interview: a conversation between a host and one or more guests\n"
+        "- solo: a single host speaking from memory, experience, or opinion — "
+        "no guests, no assembled external sources\n"
+        "- panel: multiple guests with roughly equal speaking time, often "
+        "debating or discussing a topic together\n"
+        "- narrative: a story assembled from external sources — interviews, "
+        "archival audio, reporting — with a clear narrative arc\n"
+    )
+
+    parts = [instructions]
+
+    # Few-shot examples (skip the section entirely when there are none -> zero-shot)
+    if labeled_examples:
+        parts.append("Here are some labeled examples:\n")
+        for ex in labeled_examples:
+            parts.append(
+                f"Title: {ex['title']}\n"
+                f"Description: {ex['description']}\n"
+                f"Label: {ex['label']}\n"
+            )
+
+    # The new episode to classify, followed by the requested output format.
+    parts.append(
+        "Now classify the following episode.\n\n"
+        f"Description: {description}\n\n"
+        "Respond with ONLY these two lines, the reasoning first and the label "
+        "last:\n"
+        "Reasoning: <one or two sentences explaining the choice>\n"
+        "Label: <one of: interview, solo, panel, narrative>"
+    )
+
+    return "\n".join(parts)
 
 
 def classify_episode(description: str, labeled_examples: list[dict]) -> dict:
@@ -76,7 +110,35 @@ def classify_episode(description: str, labeled_examples: list[dict]) -> dict:
 
     Before writing code, complete specs/classifier-spec.md.
     """
-    return {
-        "label": None,
-        "reasoning": "Classifier not yet implemented. Complete Milestone 2.",
-    }
+    try:
+        # Step 1 — build the prompt
+        prompt = build_few_shot_prompt(labeled_examples, description)
+
+        # Step 2 — send to the LLM
+        response = _client.chat.completions.create(
+            model=LLM_MODEL,
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=300,
+        )
+        text = (response.choices[0].message.content or "").strip()
+
+        # Step 3 — parse the response (reasoning-first, label-last format)
+        label = "unknown"
+        reasoning = text
+        for line in text.splitlines():
+            low = line.strip().lower()
+            if low.startswith("label:"):
+                label = line.split(":", 1)[1].strip().strip("*\"'. ").lower()
+            elif low.startswith("reasoning:"):
+                reasoning = line.split(":", 1)[1].strip()
+
+        # Step 4 — validate the label
+        if label not in VALID_LABELS:
+            label = "unknown"
+
+        # Step 5 — return a well-formed result
+        return {"label": label, "reasoning": reasoning}
+
+    except Exception as e:
+        # One bad call shouldn't crash the 20-call evaluation loop.
+        return {"label": "unknown", "reasoning": f"Error: {e}"}

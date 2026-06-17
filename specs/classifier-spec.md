@@ -10,6 +10,7 @@ your answers here become the blueprint for `build_few_shot_prompt()` and
 
 ## build_few_shot_prompt(labeled_examples, description)
 
+
 ### What it does
 Constructs a prompt string for the LLM that includes the task instructions,
 all labeled training examples, and the new episode description to classify.
@@ -91,10 +92,24 @@ the format below:" followed by the output format you chose.
 **What output format should you request from the LLM?**
 
 ```
-[blank — you need to parse the response in classify_episode(). What format
-makes parsing reliable? Think about: a single label on its own line?
-A structured format like "Label: X / Reasoning: Y"? JSON?
-What are the tradeoffs?]
+Request a two-line, key-prefixed format with the reasoning FIRST and the
+label LAST:
+
+  Reasoning: <one or two sentences explaining the choice>
+  Label: <one of: interview, solo, panel, narrative>
+
+Why this format:
+- Reasoning before the label lets the model "think" before committing, which
+  improves accuracy on borderline episodes. (Putting the label first turns the
+  reasoning into post-hoc justification.)
+- The "Label:" prefix makes the label findable no matter where it lands — I
+  scan for the line starting with "Label:" rather than relying on position.
+- Plain text is far more robust to parse than JSON for a lab: no broken parses
+  from stray quotes, trailing commas, or ```json fences. The tradeoff is I must
+  validate the label against VALID_LABELS myself (JSON/structured-output could
+  enforce the enum, but isn't worth the brittleness here).
+
+Instruct the model to output ONLY these two lines and nothing else.
 ```
 
 ---
@@ -102,8 +117,15 @@ What are the tradeoffs?]
 **Edge cases to handle in the prompt:**
 
 ```
-[blank — what if labeled_examples is empty? What if the description is very
-short? How does your prompt handle these?]
+- Empty labeled_examples: skip the examples section entirely (don't emit an
+  empty "Examples:" header). The prompt becomes zero-shot — the task
+  instruction plus the four label definitions still let the model classify.
+- Very short / vague description: keep the same format and let the model decide
+  from whatever signal exists; the reasoning line will reflect low confidence.
+  Do NOT crash or special-case — the validation step downstream catches any
+  off-taxonomy answer and maps it to "unknown".
+- Always include the four label definitions in the instruction so the model is
+  grounded even with few or no examples.
 ```
 
 ---
@@ -159,9 +181,26 @@ Extract the response text from:
 **Step 3 — Parse the response:**
 
 ```
-[blank — how do you extract the label and reasoning from the LLM's text output?
-What string operations or parsing logic do you need?
-This depends on the output format you chose in build_few_shot_prompt.]
+Given the two-line "Reasoning: ... / Label: ..." format:
+
+1. Split the response text into lines (text.splitlines()).
+2. Find the line that starts with "Label:" (case-insensitive). Take the part
+   after the colon, .strip(), and .lower() it -> raw_label.
+3. Find the line that starts with "Reasoning:" similarly -> reasoning string
+   (everything after the colon, stripped). If absent, fall back to the full
+   response text so we never lose the explanation.
+4. Be lenient: strip surrounding punctuation/markdown (e.g. "**", quotes,
+   trailing ".") from raw_label before validating.
+
+Pseudocode:
+  label = "unknown"
+  reasoning = text.strip()
+  for line in text.splitlines():
+      low = line.strip().lower()
+      if low.startswith("label:"):
+          label = line.split(":", 1)[1].strip().strip("*\"'. ").lower()
+      elif low.startswith("reasoning:"):
+          reasoning = line.split(":", 1)[1].strip()
 ```
 
 ---
@@ -169,8 +208,12 @@ This depends on the output format you chose in build_few_shot_prompt.]
 **Step 4 — Validate the label:**
 
 ```
-[blank — what do you do if the LLM returns a label that isn't in VALID_LABELS?
-What should label be set to?]
+After parsing, check `if label not in VALID_LABELS:` and set label = "unknown".
+This guards against typos, capitalized/pluralized variants that survived
+cleanup, extra commentary on the label line, or a label the model invented.
+"unknown" is a valid evaluate.py outcome (counts as wrong) — better than
+crashing or silently returning a bogus class. The reasoning is still returned
+so I can inspect what went wrong.
 ```
 
 ---
@@ -178,9 +221,17 @@ What should label be set to?]
 **Step 5 — Handle errors gracefully:**
 
 ```
-[blank — what could go wrong? (Network error? Unparseable response?)
-What should the function return if something fails?
-Hint: the evaluation loop runs 20 calls — one bad response shouldn't crash everything.]
+Wrap the LLM call + parsing in a try/except. Things that can fail:
+- Network / API errors, rate limits, timeouts from _client.chat...create()
+- Empty or None response content
+- Response that has no parseable "Label:" line (parsing yields "unknown")
+
+On any exception, return a well-formed dict so the eval loop keeps going:
+  {"label": "unknown", "reasoning": f"Error: {e}"}
+
+Key principle: classify_episode must ALWAYS return a dict with "label" and
+"reasoning" keys, never raise. One bad call out of 20 should cost one wrong
+answer, not abort the whole evaluation run.
 ```
 
 ---
